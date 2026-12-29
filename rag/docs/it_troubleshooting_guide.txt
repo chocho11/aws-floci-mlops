@@ -1,0 +1,15 @@
+IT KNOWLEDGE BASE: TROUBLESHOOTING VPN ERROR 809
+
+Symptom
+Users attempting to connect to the corporate network via the GlobalProtect client receive "Error 809: The network connection between your computer and the VPN server could not be established because the remote server is not responding."
+
+Root Causes
+1. Local home router blocking UDP ports 500 and 4500 (IPsec NAT-Traversal).
+2. Outdated SSL client certificate on the workstation.
+3. Conflict with third-party consumer antivirus firewalls.
+
+Step-by-Step Resolution
+Step 1: Verify internet connectivity by opening a browser and navigating to status.company-internal.com.
+Step 2: Restart the IPsec Policy Agent service. Open Command Prompt as Administrator and run: "net stop PolicyAgent && net start PolicyAgent".
+Step 3: Switch the VPN protocol from IPsec to SSL fallback in GlobalProtect Settings > Connection > Advanced.
+Step 4: If the error persists after switching to SSL, open a Priority-2 ticket with the IT Helpdesk and attach the diagnostic log file located at C:\ProgramData\GlobalProtect\PanGPS.log.

@@ -1,0 +1,370 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: VPC, subnets, routage, Security Groups (avec port 8503 test green) et VPC Endpoints.
+
+Parameters:
+  SandboxAccountIdParam:
+    Type: String
+  DelegatedAccountIdParam:
+    Type: String
+  EnvironmentTag:
+    Type: String
+  AdminSecretArn:
+    Type: String
+  ReaderSecretArn:
+    Type: String
+
+Resources:
+  SandboxVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 172.31.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: vpc-sandbox-php
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+      AvailabilityZone: us-east-1a
+      CidrBlock: 172.31.1.0/24
+      MapPublicIpOnLaunch: true
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+      AvailabilityZone: us-east-1b
+      CidrBlock: 172.31.2.0/24
+      MapPublicIpOnLaunch: true
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+      AvailabilityZone: us-east-1a
+      CidrBlock: 172.31.100.0/24
+      MapPublicIpOnLaunch: false
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+      AvailabilityZone: us-east-1b
+      CidrBlock: 172.31.101.0/24
+      MapPublicIpOnLaunch: false
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  VpcGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+      InternetGatewayId:
+        Ref: InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VpcGatewayAttachment
+    Properties:
+      RouteTableId:
+        Ref: PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId:
+        Ref: InternetGateway
+
+  PublicSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:
+        Ref: PublicSubnetA
+      RouteTableId:
+        Ref: PublicRouteTable
+
+  PublicSubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:
+        Ref: PublicSubnetB
+      RouteTableId:
+        Ref: PublicRouteTable
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+
+  PrivateSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:
+        Ref: PrivateSubnetA
+      RouteTableId:
+        Ref: PrivateRouteTable
+
+  PrivateSubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:
+        Ref: PrivateSubnetB
+      RouteTableId:
+        Ref: PrivateRouteTable
+
+  RagLambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: sg-rag-lambda-processor
+      GroupDescription: Security Group de la Lambda rag-document-processor
+      VpcId:
+        Ref: SandboxVpc
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 172.31.0.0/16
+        - IpProtocol: tcp
+          FromPort: 9200
+          ToPort: 9200
+          CidrIp: 172.31.0.0/16
+        - IpProtocol: tcp
+          FromPort: 11434
+          ToPort: 11434
+          CidrIp: 172.31.0.0/16
+
+  RagVpceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: sg-rag-vpce-443
+      GroupDescription: Port 443 depuis sg-rag-lambda-processor uniquement
+      VpcId:
+        Ref: SandboxVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId:
+            Ref: RagLambdaSecurityGroup
+
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: sg-alb-sandbox-php
+      GroupDescription: Ports 80, 443, 8502 (prod) et 8503 (test green) vers ALB
+      VpcId:
+        Ref: SandboxVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 8502
+          ToPort: 8502
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 8503
+          ToPort: 8503
+          CidrIp: 0.0.0.0/0
+
+  EcsTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: sg-ecs-tasks-sandbox-php
+      GroupDescription: Ports 80, 443, 8501 et 8502 depuis ALB
+      VpcId:
+        Ref: SandboxVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId:
+            Ref: AlbSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId:
+            Ref: AlbSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 8501
+          ToPort: 8501
+          SourceSecurityGroupId:
+            Ref: AlbSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 8502
+          ToPort: 8502
+          SourceSecurityGroupId:
+            Ref: AlbSecurityGroup
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    DependsOn:
+      - PrivateSubnetARouteAssoc
+      - PrivateSubnetBRouteAssoc
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+      ServiceName:
+        Fn::Sub: com.amazonaws.${AWS::Region}.s3
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - Ref: PrivateRouteTable
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowRagAndCodeBucketsOnly
+            Effect: Allow
+            Principal: '*'
+            Action:
+              - s3:GetObject
+              - s3:GetObjectVersion
+              - s3:PutObject
+              - s3:DeleteObject
+              - s3:ListBucket
+              - s3:GetBucketVersioning
+            Resource:
+              - arn:aws:s3:::bucket-rag
+              - arn:aws:s3:::bucket-rag/*
+              - arn:aws:s3:::bucket-code-mlops
+              - arn:aws:s3:::bucket-code-mlops/*
+
+  SecretsManagerEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+      ServiceName:
+        Fn::Sub: com.amazonaws.${AWS::Region}.secretsmanager
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - Ref: PrivateSubnetA
+        - Ref: PrivateSubnetB
+      SecurityGroupIds:
+        - Ref: RagVpceSecurityGroup
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowRagSecretReadOnly
+            Effect: Allow
+            Principal: '*'
+            Action:
+              - secretsmanager:GetSecretValue
+              - secretsmanager:DescribeSecret
+            Resource:
+              - Ref: AdminSecretArn
+              - Ref: ReaderSecretArn
+
+  LogsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+      ServiceName:
+        Fn::Sub: com.amazonaws.${AWS::Region}.logs
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - Ref: PrivateSubnetA
+        - Ref: PrivateSubnetB
+      SecurityGroupIds:
+        - Ref: RagVpceSecurityGroup
+
+  SnsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+      ServiceName:
+        Fn::Sub: com.amazonaws.${AWS::Region}.sns
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - Ref: PrivateSubnetA
+        - Ref: PrivateSubnetB
+      SecurityGroupIds:
+        - Ref: RagVpceSecurityGroup
+
+  SqsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId:
+        Ref: SandboxVpc
+      ServiceName:
+        Fn::Sub: com.amazonaws.${AWS::Region}.sqs
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - Ref: PrivateSubnetA
+        - Ref: PrivateSubnetB
+      SecurityGroupIds:
+        - Ref: RagVpceSecurityGroup
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowRagRolesAndRootSqsAccess
+            Effect: Allow
+            Principal: '*'
+            Action:
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+              - sqs:ChangeMessageVisibility
+              - sqs:SendMessage
+            Resource: '*'
+            Condition:
+              ArnEquals:
+                aws:PrincipalArn:
+                  - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:root
+                  - Fn::Sub: arn:aws:iam::${DelegatedAccountIdParam}:root
+                  - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:role/OrganizationAccountAccessRole
+                  - Fn::Sub: arn:aws:sts::${SandboxAccountIdParam}:assumed-role/OrganizationAccountAccessRole/delegate-to-sandbox
+                  - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:role/RAGProcessorExecutionRole
+                  - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:role/RAGDlqAlertRole
+
+Outputs:
+  VpcId:
+    Value:
+      Ref: SandboxVpc
+  PublicSubnetAId:
+    Value:
+      Ref: PublicSubnetA
+  PublicSubnetBId:
+    Value:
+      Ref: PublicSubnetB
+  PrivateSubnetAId:
+    Value:
+      Ref: PrivateSubnetA
+  PrivateSubnetBId:
+    Value:
+      Ref: PrivateSubnetB
+  RagLambdaSecurityGroupId:
+    Value:
+      Ref: RagLambdaSecurityGroup
+  AlbSecurityGroupId:
+    Value:
+      Ref: AlbSecurityGroup
+  EcsTaskSecurityGroupId:
+    Value:
+      Ref: EcsTaskSecurityGroup
+  S3GatewayEndpointId:
+    Value:
+      Ref: S3GatewayEndpoint

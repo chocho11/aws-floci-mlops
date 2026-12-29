@@ -1,0 +1,561 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Flux asynchrone SNS -> SQS -> Lambda rag-proc avec checkpoint DynamoDB, DLQ (3 essais), log group DLQ, alerte SNS et policies.
+
+Parameters:
+  SandboxAccountIdParam:
+    Type: String
+  DelegatedAccountIdParam:
+    Type: String
+  EnvironmentTag:
+    Type: String
+  OpenSearchEndpoint:
+    Type: String
+  OpenSearchIndex:
+    Type: String
+  OllamaUrl:
+    Type: String
+  RagAlertEmailParam:
+    Type: String
+    Default: ''
+  AdminSecretArn:
+    Type: String
+  ReaderSecretArn:
+    Type: String
+  RagProcessorRoleArn:
+    Type: String
+  RagDlqAlertRoleArn:
+    Type: String
+  VpcId:
+    Type: String
+  PrivateSubnetAId:
+    Type: String
+  PrivateSubnetBId:
+    Type: String
+  RagLambdaSecurityGroupId:
+    Type: String
+
+Conditions:
+  HasRagAlertEmail:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: RagAlertEmailParam
+          - ''
+
+Resources:
+  RagIngestionCheckpointsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    Properties:
+      TableName: rag-ingestion-checkpoints
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: file_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: file_key
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      Tags:
+        - Key: Environment
+          Value:
+            Ref: EnvironmentTag
+
+  RagFailureTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: rag-processor-failures
+      Tags:
+        - Key: Environment
+          Value:
+            Ref: EnvironmentTag
+
+  RagFailureEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasRagAlertEmail
+    Properties:
+      TopicArn:
+        Ref: RagFailureTopic
+      Protocol: email
+      Endpoint:
+        Ref: RagAlertEmailParam
+
+  RagDocumentEventsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: rag-document-events
+      Tags:
+        - Key: Environment
+          Value:
+            Ref: EnvironmentTag
+
+  RagDocumentEventsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - Ref: RagDocumentEventsTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowS3BucketRagPublishToTopic
+            Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sns:Publish
+            Resource:
+              Ref: RagDocumentEventsTopic
+            Condition:
+              ArnEquals:
+                aws:SourceArn: arn:aws:s3:::bucket-rag
+          - Sid: AllowSandboxAndDelegateRootManageTopic
+            Effect: Allow
+            Principal:
+              AWS:
+                - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:root
+                - Fn::Sub: arn:aws:iam::${DelegatedAccountIdParam}:root
+            Action: sns:*
+            Resource:
+              Ref: RagDocumentEventsTopic
+          - Sid: DenyNonRootAdminActionsOnEventsTopic
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - sns:DeleteTopic
+              - sns:SetTopicAttributes
+              - sns:AddPermission
+              - sns:RemovePermission
+              - sns:Subscribe
+              - sns:Unsubscribe
+            Resource:
+              Ref: RagDocumentEventsTopic
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:root
+                  - Fn::Sub: arn:aws:iam::${DelegatedAccountIdParam}:root
+                  - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:role/OrganizationAccountAccessRole
+                  - Fn::Sub: arn:aws:sts::${SandboxAccountIdParam}:assumed-role/OrganizationAccountAccessRole/delegate-to-sandbox
+
+  RagDocumentProcessingDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: rag-document-processing-dlq
+      VisibilityTimeout: 180
+      MessageRetentionPeriod: 1209600
+      Tags:
+        - Key: Environment
+          Value:
+            Ref: EnvironmentTag
+
+  RagDocumentProcessingQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: rag-document-processing-queue
+      VisibilityTimeout: 600
+      RedrivePolicy:
+        deadLetterTargetArn:
+          Fn::GetAtt:
+            - RagDocumentProcessingDlq
+            - Arn
+        maxReceiveCount: 3
+      Tags:
+        - Key: Environment
+          Value:
+            Ref: EnvironmentTag
+
+  RagDocumentProcessingQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - Ref: RagDocumentProcessingQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowSnsTopicSendMessageToQueue
+            Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource:
+              Fn::GetAtt:
+                - RagDocumentProcessingQueue
+                - Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn:
+                  Ref: RagDocumentEventsTopic
+          - Sid: AllowRagProcessorExecutionRoleConsumeAndContinueQueue
+            Effect: Allow
+            Principal:
+              AWS:
+                Ref: RagProcessorRoleArn
+            Action:
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+              - sqs:ChangeMessageVisibility
+              - sqs:SendMessage
+            Resource:
+              Fn::GetAtt:
+                - RagDocumentProcessingQueue
+                - Arn
+          - Sid: AllowSandboxAndDelegateRootQueueAccess
+            Effect: Allow
+            Principal:
+              AWS:
+                - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:root
+                - Fn::Sub: arn:aws:iam::${DelegatedAccountIdParam}:root
+            Action: sqs:*
+            Resource:
+              Fn::GetAtt:
+                - RagDocumentProcessingQueue
+                - Arn
+          - Sid: DenyUnauthorizedQueueAccess
+            Effect: Deny
+            Principal: '*'
+            Action: sqs:*
+            Resource:
+              Fn::GetAtt:
+                - RagDocumentProcessingQueue
+                - Arn
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:root
+                  - Fn::Sub: arn:aws:iam::${DelegatedAccountIdParam}:root
+                  - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:role/OrganizationAccountAccessRole
+                  - Fn::Sub: arn:aws:sts::${SandboxAccountIdParam}:assumed-role/OrganizationAccountAccessRole/delegate-to-sandbox
+                  - Ref: RagProcessorRoleArn
+
+  RagDocumentProcessingDlqPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - Ref: RagDocumentProcessingDlq
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowProcessingQueueRedriveToDlq
+            Effect: Allow
+            Principal:
+              Service: sqs.amazonaws.com
+            Action: sqs:SendMessage
+            Resource:
+              Fn::GetAtt:
+                - RagDocumentProcessingDlq
+                - Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn:
+                  Fn::GetAtt:
+                    - RagDocumentProcessingQueue
+                    - Arn
+          - Sid: AllowDlqAlerterRoleConsumeDlq
+            Effect: Allow
+            Principal:
+              AWS:
+                Ref: RagDlqAlertRoleArn
+            Action:
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+            Resource:
+              Fn::GetAtt:
+                - RagDocumentProcessingDlq
+                - Arn
+          - Sid: AllowSandboxAndDelegateRootDlqAccess
+            Effect: Allow
+            Principal:
+              AWS:
+                - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:root
+                - Fn::Sub: arn:aws:iam::${DelegatedAccountIdParam}:root
+            Action: sqs:*
+            Resource:
+              Fn::GetAtt:
+                - RagDocumentProcessingDlq
+                - Arn
+          - Sid: DenyUnauthorizedDlqAccess
+            Effect: Deny
+            Principal: '*'
+            Action: sqs:*
+            Resource:
+              Fn::GetAtt:
+                - RagDocumentProcessingDlq
+                - Arn
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:root
+                  - Fn::Sub: arn:aws:iam::${DelegatedAccountIdParam}:root
+                  - Fn::Sub: arn:aws:iam::${SandboxAccountIdParam}:role/OrganizationAccountAccessRole
+                  - Fn::Sub: arn:aws:sts::${SandboxAccountIdParam}:assumed-role/OrganizationAccountAccessRole/delegate-to-sandbox
+                  - Ref: RagDlqAlertRoleArn
+
+  RagSnsToSqsSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn:
+      - RagDocumentEventsTopicPolicy
+      - RagDocumentProcessingQueuePolicy
+    Properties:
+      TopicArn:
+        Ref: RagDocumentEventsTopic
+      Protocol: sqs
+      Endpoint:
+        Fn::GetAtt:
+          - RagDocumentProcessingQueue
+          - Arn
+
+  RagDlqLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    Properties:
+      LogGroupName: /aws/sqs/rag-document-processing-dlq
+      RetentionInDays: 90
+
+  RagDlqAlertFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: rag-dlq-alerter
+      Handler: index.lambda_handler
+      Role:
+        Ref: RagDlqAlertRoleArn
+      Runtime: python3.11
+      Timeout: 30
+      MemorySize: 256
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          FAILURE_TOPIC_ARN:
+            Ref: RagFailureTopic
+          DLQ_LOG_GROUP: /aws/sqs/rag-document-processing-dlq
+      Code:
+        ZipFile: |
+          import json, os, time, boto3
+          from urllib.parse import unquote_plus
+          from botocore.exceptions import ClientError
+
+          sns = boto3.client("sns")
+          logs = boto3.client("logs")
+          TOPIC_ARN = os.environ.get("FAILURE_TOPIC_ARN", "")
+          LOG_GROUP = os.environ.get("DLQ_LOG_GROUP", "/aws/sqs/rag-document-processing-dlq")
+          LOG_STREAM = "dlq-messages"
+
+          def _extract_file_info(raw_body: str) -> tuple[str | None, str | None]:
+              try:
+                  obj = json.loads(raw_body)
+              except Exception:
+                  return None, None
+              if not isinstance(obj, dict):
+                  return None, None
+              if obj.get("continuation_file_key"):
+                  key = str(obj["continuation_file_key"])
+                  return os.path.basename(key.rstrip("/")) or key, key
+              payload = obj
+              if isinstance(obj.get("Message"), str):
+                  try:
+                      payload = json.loads(obj["Message"])
+                  except Exception:
+                      payload = obj
+              recs = payload.get("Records") if isinstance(payload, dict) else None
+              if isinstance(recs, list) and recs and isinstance(recs[0], dict):
+                  key = (((recs[0].get("s3") or {}).get("object") or {}).get("key"))
+                  if isinstance(key, str) and key:
+                      decoded = unquote_plus(key)
+                      return os.path.basename(decoded.rstrip("/")) or decoded, decoded
+              return None, None
+
+          def _write_dlq_log(payload_str: str) -> None:
+              try:
+                  logs.create_log_stream(logGroupName=LOG_GROUP, logStreamName=LOG_STREAM)
+              except ClientError as exc:
+                  if exc.response.get("Error", {}).get("Code") != "ResourceAlreadyExistsException":
+                      raise
+
+              token = None
+              try:
+                  resp = logs.describe_log_streams(logGroupName=LOG_GROUP, logStreamNamePrefix=LOG_STREAM)
+                  streams = resp.get("logStreams") or []
+                  if streams:
+                      token = streams[0].get("uploadSequenceToken")
+              except ClientError as exc:
+                  code = exc.response.get("Error", {}).get("Code")
+                  if code != "AccessDeniedException":
+                      raise
+
+              event = {"timestamp": int(time.time() * 1000), "message": payload_str}
+              kwargs = {
+                  "logGroupName": LOG_GROUP,
+                  "logStreamName": LOG_STREAM,
+                  "logEvents": [event],
+              }
+              if token:
+                  kwargs["sequenceToken"] = token
+
+              try:
+                  logs.put_log_events(**kwargs)
+              except ClientError as exc:
+                  err = exc.response.get("Error", {})
+                  code = err.get("Code")
+                  if code == "InvalidSequenceTokenException":
+                      expected_token = err.get("expectedSequenceToken")
+                      if expected_token:
+                          kwargs["sequenceToken"] = expected_token
+                      else:
+                          kwargs.pop("sequenceToken", None)
+                      logs.put_log_events(**kwargs)
+                  elif code == "DataAlreadyAcceptedException":
+                      pass
+                  else:
+                      raise
+
+          def lambda_handler(event, context):
+              batch_failures = []
+              for rec in event.get("Records", []):
+                  msg_id = rec.get("messageId", "")
+                  raw_body = rec.get("body", "")
+                  file_name, file_key = _extract_file_info(raw_body)
+                  msg = {
+                      "event": "rag_sqs_dlq_reached_max_retries",
+                      "messageId": msg_id,
+                      "file_name": file_name,
+                      "file_key": file_key,
+                      "approximateReceiveCount": (rec.get("attributes") or {}).get("ApproximateReceiveCount"),
+                      "body": raw_body,
+                  }
+                  serialized = json.dumps(msg, ensure_ascii=False)
+                  print(f"[DLQ] {serialized}")
+                  try:
+                      _write_dlq_log(serialized)
+                      if TOPIC_ARN:
+                          subject = f"RAG SQS DLQ [{file_name or 'unknown'}]"[:100]
+                          sns.publish(
+                              TopicArn=TOPIC_ARN,
+                              Subject=subject,
+                              Message=serialized,
+                          )
+                  except Exception as exc:
+                      print(f"[ERROR] Echec traitement DLQ messageId={msg_id}: {exc}")
+                      if msg_id:
+                          batch_failures.append({"itemIdentifier": msg_id})
+              return {"batchItemFailures": batch_failures}
+
+  RagDlqEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    DependsOn: RagDocumentProcessingDlqPolicy
+    Properties:
+      EventSourceArn:
+        Fn::GetAtt:
+          - RagDocumentProcessingDlq
+          - Arn
+      FunctionName:
+        Fn::GetAtt:
+          - RagDlqAlertFunction
+          - Arn
+      BatchSize: 1
+      ReportBatchItemFailures: true
+      Enabled: true
+
+  RAGProcessorFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: RagIngestionCheckpointsTable
+    Properties:
+      FunctionName: rag-document-processor
+      Handler: rag-proc.lambda_handler
+      Role:
+        Ref: RagProcessorRoleArn
+      Runtime: python3.11
+      Timeout: 180
+      MemorySize: 1024
+      ReservedConcurrentExecutions: 3
+      VpcConfig:
+        SubnetIds:
+          - Ref: PrivateSubnetAId
+          - Ref: PrivateSubnetBId
+        SecurityGroupIds:
+          - Ref: RagLambdaSecurityGroupId
+      Environment:
+        Variables:
+          SANDBOX_ACCOUNT_ID:
+            Ref: SandboxAccountIdParam
+          DELEGATED_ACCOUNT_ID:
+            Ref: DelegatedAccountIdParam
+          OPENSEARCH_ENDPOINT:
+            Ref: OpenSearchEndpoint
+          OPENSEARCH_INDEX:
+            Ref: OpenSearchIndex
+          OPENSEARCH_SECRET_ARN:
+            Ref: AdminSecretArn
+          OPENSEARCH_READER_SECRET_ARN:
+            Ref: ReaderSecretArn
+          OLLAMA_URL:
+            Ref: OllamaUrl
+          OLLAMA_TIMEOUT_SECONDS: "30"
+          OLLAMA_RETRIES: "2"
+          EMBED_BATCH_SIZE: "16"
+          MAX_CHUNKS_PER_INVOCATION: "150"
+          HIERARCHICAL_CHILD_MAX_CHARS: "600"
+          HIERARCHICAL_CHILD_OVERLAP_CHARS: "60"
+          CHECKPOINT_TABLE_NAME:
+            Ref: RagIngestionCheckpointsTable
+          RAG_BUCKET: bucket-rag
+          QUARANTINE_PREFIX: quarantine/
+          RAG_EVENTS_TOPIC_ARN:
+            Ref: RagDocumentEventsTopic
+          RAG_QUEUE_URL:
+            Ref: RagDocumentProcessingQueue
+          RAG_DLQ_URL:
+            Ref: RagDocumentProcessingDlq
+          RAG_DLQ_LOG_GROUP: /aws/sqs/rag-document-processing-dlq
+          FAILURE_TOPIC_ARN:
+            Ref: RagFailureTopic
+      Code:
+        ZipFile: |
+          import os
+          def lambda_handler(event, context):
+              print("RAG Processor SQS-only mode pret.")
+              return {"statusCode": 200, "body": "Pret !"}
+
+  RagLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    Properties:
+      LogGroupName: /aws/lambda/rag-document-processor
+      RetentionInDays: 90
+
+  RagSqsEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    DependsOn:
+      - RagDocumentProcessingQueuePolicy
+      - RagSnsToSqsSubscription
+    Properties:
+      EventSourceArn:
+        Fn::GetAtt:
+          - RagDocumentProcessingQueue
+          - Arn
+      FunctionName:
+        Fn::GetAtt:
+          - RAGProcessorFunction
+          - Arn
+      BatchSize: 1
+      MaximumBatchingWindowInSeconds: 0
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+      Enabled: true
+
+Outputs:
+  RagEventsTopicArn:
+    Value:
+      Ref: RagDocumentEventsTopic
+  RagProcessingQueueUrl:
+    Value:
+      Ref: RagDocumentProcessingQueue
+  RagProcessingDlqUrl:
+    Value:
+      Ref: RagDocumentProcessingDlq
+  RagCheckpointsTableName:
+    Value:
+      Ref: RagIngestionCheckpointsTable
+  RagDlqLogGroupName:
+    Value:
+      Ref: RagDlqLogGroup

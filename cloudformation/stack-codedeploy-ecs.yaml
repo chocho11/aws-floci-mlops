@@ -1,0 +1,284 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  CodeDeploy Blue/Green pour le service ECS Streamlit (floci-web-streamlit),
+  avec AutoRollback, journalisation CloudWatch Logs et notification SNS en cas d'echec.
+
+Parameters:
+  SandboxAccountIdParam:
+    Type: String
+  DelegatedAccountIdParam:
+    Type: String
+  EnvironmentTag:
+    Type: String
+    Default: sandbox
+  EcsClusterName:
+    Type: String
+    Default: cluster-sandbox-php
+  EcsServiceName:
+    Type: String
+    Default: svc-floci-web-streamlit
+  ContainerName:
+    Type: String
+    Default: floci-web-streamlit
+  ContainerPort:
+    Type: Number
+    Default: 8501
+  BlueTargetGroupArn:
+    Type: String
+    Default: ''
+  GreenTargetGroupArn:
+    Type: String
+    Default: ''
+  ProdListenerArn:
+    Type: String
+    Default: ''
+  TestListenerArn:
+    Type: String
+    Default: ''
+  DeploymentFailureTopicArn:
+    Type: String
+  CodeDeployApplicationNameParam:
+    Type: String
+    Default: app-floci-web-streamlit
+  DeploymentGroupNameParam:
+    Type: String
+    Default: dg-floci-web-streamlit
+  RollbackLogGroupNameParam:
+    Type: String
+    Default: /aws/codedeploy/floci-web-streamlit-rollback
+  RollbackLogRetentionDays:
+    Type: Number
+    Default: 90
+
+Conditions:
+  HasAlbTrafficRouting:
+    Fn::And:
+      - Fn::Not:
+          - Fn::Equals:
+              - Ref: BlueTargetGroupArn
+              - ''
+      - Fn::Not:
+          - Fn::Equals:
+              - Ref: GreenTargetGroupArn
+              - ''
+      - Fn::Not:
+          - Fn::Equals:
+              - Ref: ProdListenerArn
+              - ''
+  HasTestListener:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: TestListenerArn
+          - ''
+
+Resources:
+  CodeDeployEcsServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: CodeDeployEcsServiceRole
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codedeploy.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AWSCodeDeployRoleForECS
+
+  StreamlitCodeDeployApplication:
+    Type: AWS::CodeDeploy::Application
+    Properties:
+      ApplicationName:
+        Ref: CodeDeployApplicationNameParam
+      ComputePlatform: ECS
+
+  StreamlitDeploymentGroup:
+    Type: AWS::CodeDeploy::DeploymentGroup
+    DependsOn: CodeDeployEcsServiceRole
+    Properties:
+      ApplicationName:
+        Ref: StreamlitCodeDeployApplication
+      DeploymentGroupName:
+        Ref: DeploymentGroupNameParam
+      ServiceRoleArn:
+        Fn::GetAtt:
+          - CodeDeployEcsServiceRole
+          - Arn
+      DeploymentConfigName: CodeDeployDefault.ECSAllAtOnce
+      DeploymentStyle:
+        DeploymentType: BLUE_GREEN
+        DeploymentOption: WITH_TRAFFIC_CONTROL
+      AutoRollbackConfiguration:
+        Enabled: true
+        Events:
+          - DEPLOYMENT_FAILURE
+          - DEPLOYMENT_STOP_ON_ALARM
+      BlueGreenDeploymentConfiguration:
+        TerminateBlueInstancesOnDeploymentSuccess:
+          Action: TERMINATE
+          TerminationWaitTimeInMinutes: 5
+        DeploymentReadyOption:
+          ActionOnTimeout: CONTINUE_DEPLOYMENT
+      ECSServices:
+        - ClusterName:
+            Ref: EcsClusterName
+          ServiceName:
+            Ref: EcsServiceName
+      LoadBalancerInfo:
+        TargetGroupPairInfoList:
+          - ProdTrafficRoute:
+              ListenerArns:
+                - Fn::If:
+                    - HasAlbTrafficRouting
+                    - Ref: ProdListenerArn
+                    - Fn::Sub: arn:aws:elasticloadbalancing:${AWS::Region}:${SandboxAccountIdParam}:listener/app/alb-sandbox-php/0000000000000000/0000000000000000
+            TestTrafficRoute:
+              Fn::If:
+                - HasTestListener
+                - Ref: TestListenerArn
+                - Fn::Sub: arn:aws:elasticloadbalancing:${AWS::Region}:${SandboxAccountIdParam}:listener/app/alb-sandbox-php/0000000000000000/0000000000000001
+            TargetGroups:
+              - Name:
+                  Fn::If:
+                    - HasAlbTrafficRouting
+                    - Fn::Select:
+                        - 1
+                        - Fn::Split:
+                            - /
+                            - Fn::Select:
+                                - 1
+                                - Fn::Split:
+                                    - ':'
+                                    - Ref: BlueTargetGroupArn
+                    - floci-streamlit-blue
+              - Name:
+                  Fn::If:
+                    - HasAlbTrafficRouting
+                    - Fn::Select:
+                        - 1
+                        - Fn::Split:
+                            - /
+                            - Fn::Select:
+                                - 1
+                                - Fn::Split:
+                                    - ':'
+                                    - Ref: GreenTargetGroupArn
+                    - floci-streamlit-green
+      AlarmConfiguration:
+        Enabled: true
+        IgnorePollAlarmFailure: false
+        Alarms: []
+
+  CodeDeployRollbackLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    Properties:
+      LogGroupName:
+        Ref: RollbackLogGroupNameParam
+      RetentionInDays:
+        Ref: RollbackLogRetentionDays
+
+  CodeDeployRollbackEventsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: CodeDeployRollbackEventsRole
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CodeDeployRollbackLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: AllowWriteRollbackLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:DescribeLogStreams
+                  - logs:PutLogEvents
+                Resource:
+                  - Fn::GetAtt:
+                      - CodeDeployRollbackLogGroup
+                      - Arn
+                  - Fn::Sub: ${CodeDeployRollbackLogGroup.Arn}:*
+
+  CodeDeployRollbackEventRule:
+    Type: AWS::Events::Rule
+    DependsOn:
+      - CodeDeployRollbackLogGroup
+      - CodeDeployRollbackEventsRole
+    Properties:
+      Name: codedeploy-streamlit-rollback-rule
+      Description: >
+        Capture les echecs et arrets de deploiement CodeDeploy Blue/Green
+        pour envoyer une alerte SNS et journaliser dans CloudWatch Logs.
+      EventPattern:
+        source:
+          - aws.codedeploy
+        detail-type:
+          - CodeDeploy Deployment State-change Notification
+        detail:
+          application:
+            - Ref: StreamlitCodeDeployApplication
+          deploymentGroup:
+            - Ref: DeploymentGroupNameParam
+          state:
+            - FAILURE
+            - STOP
+      State: ENABLED
+      Targets:
+        - Id: SendRollbackAlertToSns
+          Arn:
+            Ref: DeploymentFailureTopicArn
+        - Id: WriteRollbackToCloudWatchLogs
+          Arn:
+            Fn::GetAtt:
+              - CodeDeployRollbackLogGroup
+              - Arn
+          RoleArn:
+            Fn::GetAtt:
+              - CodeDeployRollbackEventsRole
+              - Arn
+
+  DeploymentFailureTopicPolicyForCodeDeployRule:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - Ref: DeploymentFailureTopicArn
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowEventBridgePublishRollbackAlerts
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource:
+              Ref: DeploymentFailureTopicArn
+            Condition:
+              ArnEquals:
+                aws:SourceArn:
+                  Fn::GetAtt:
+                    - CodeDeployRollbackEventRule
+                    - Arn
+
+Outputs:
+  CodeDeployApplicationName:
+    Value:
+      Ref: StreamlitCodeDeployApplication
+  CodeDeployDeploymentGroupName:
+    Value:
+      Ref: StreamlitDeploymentGroup
+  CodeDeployServiceRoleArn:
+    Value:
+      Fn::GetAtt:
+        - CodeDeployEcsServiceRole
+        - Arn
+  CodeDeployRollbackLogGroupName:
+    Value:
+      Ref: CodeDeployRollbackLogGroup

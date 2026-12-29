@@ -1,0 +1,78 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Template CloudFormation dedie au 1er passage sur Floci :
+  creation de l'organisation et des comptes membres (sandbox et delegue).
+
+Parameters:
+  SandboxAccountName:
+    Type: String
+    Default: floci-sandbox-account
+    Description: Nom du compte membre Sandbox
+  SandboxAccountEmail:
+    Type: String
+    Default: sandbox@example.org
+    Description: Email associe au compte membre Sandbox
+  DelegatedAccountName:
+    Type: String
+    Default: floci-delegated-account
+    Description: Nom du compte membre Delegue / Administration
+  DelegatedAccountEmail:
+    Type: String
+    Default: delegated@example.org
+    Description: Email associe au compte membre Delegue
+  EnvironmentTag:
+    Type: String
+    Default: floci
+    Description: Tag Environment applique aux ressources
+
+Resources:
+  FlociOrganization:
+    Type: AWS::Organizations::Organization
+    Properties:
+      FeatureSet: ALL
+
+  SandboxMemberAccount:
+    Type: AWS::Organizations::Account
+    DependsOn: FlociOrganization
+    Properties:
+      AccountName:
+        Ref: SandboxAccountName
+      Email:
+        Ref: SandboxAccountEmail
+      Tags:
+        - Key: Environment
+          Value:
+            Ref: EnvironmentTag
+        - Key: Role
+          Value: Sandbox
+
+  DelegatedMemberAccount:
+    Type: AWS::Organizations::Account
+    DependsOn:
+      - FlociOrganization
+      - SandboxMemberAccount
+    Properties:
+      AccountName:
+        Ref: DelegatedAccountName
+      Email:
+        Ref: DelegatedAccountEmail
+      Tags:
+        - Key: Environment
+          Value:
+            Ref: EnvironmentTag
+        - Key: Role
+          Value: Delegated
+
+Outputs:
+  SandboxAccountId:
+    Description: ID du compte membre Sandbox
+    Value:
+      Fn::GetAtt:
+        - SandboxMemberAccount
+        - AccountId
+  DelegatedAccountId:
+    Description: ID du compte membre Delegue
+    Value:
+      Fn::GetAtt:
+        - DelegatedMemberAccount
+        - AccountId

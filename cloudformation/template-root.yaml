@@ -1,0 +1,330 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Template root orchestrant les sous-stacks CloudFormation pour sandbox-resources-floci.
+
+Parameters:
+  TemplateBaseUrl:
+    Type: String
+    Description: URL HTTPS de base (ex. https://s3.amazonaws.com/bucket-code-mlops/cfn) ou chemin supporte par l'outil
+  SandboxAccountIdParam:
+    Type: String
+    Default: '276158579067'
+  DelegatedAccountIdParam:
+    Type: String
+    Default: '792423882594'
+  EnvironmentTag:
+    Type: String
+    Default: floci
+  OpenSearchDomainName:
+    Type: String
+    Default: rag-vector-domain
+  OpenSearchEndpoint:
+    Type: String
+    Default: https://opensearch-rag:9200
+  OpenSearchIndex:
+    Type: String
+    Default: rag-hybrid-index
+  OpenSearchAdminPassword:
+    Type: String
+    NoEcho: true
+    Default: S3cur3_Floci#2026
+  OpenSearchReaderPassword:
+    Type: String
+    NoEcho: true
+    Default: R3ad_Rag#2026
+  OllamaUrl:
+    Type: String
+    Default: http://ollama-llm:11434
+  DesiredCount:
+    Type: Number
+    Default: 2
+  MinCapacity:
+    Type: Number
+    Default: 0
+  MaxCapacity:
+    Type: Number
+    Default: 4
+  TargetCpuUtilization:
+    Type: Number
+    Default: 70
+  AlbCertificateArn:
+    Type: String
+    Default: ''
+  RagAlertEmailParam:
+    Type: String
+    Default: owlappsnet@gmail.com
+
+Resources:
+  SecuritySecretsStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL:
+        Fn::Sub: ${TemplateBaseUrl}/stack-security-secrets.yaml
+      Parameters:
+        SandboxAccountIdParam:
+          Ref: SandboxAccountIdParam
+        DelegatedAccountIdParam:
+          Ref: DelegatedAccountIdParam
+        EnvironmentTag:
+          Ref: EnvironmentTag
+        OpenSearchIndex:
+          Ref: OpenSearchIndex
+        OpenSearchAdminPassword:
+          Ref: OpenSearchAdminPassword
+        OpenSearchReaderPassword:
+          Ref: OpenSearchReaderPassword
+        OpenSearchDomainName:
+          Ref: OpenSearchDomainName
+
+  NetworkVpcStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: SecuritySecretsStack
+    Properties:
+      TemplateURL:
+        Fn::Sub: ${TemplateBaseUrl}/stack-network-vpc.yaml
+      Parameters:
+        SandboxAccountIdParam:
+          Ref: SandboxAccountIdParam
+        DelegatedAccountIdParam:
+          Ref: DelegatedAccountIdParam
+        EnvironmentTag:
+          Ref: EnvironmentTag
+        AdminSecretArn:
+          Fn::GetAtt:
+            - SecuritySecretsStack
+            - Outputs.AdminSecretArn
+        ReaderSecretArn:
+          Fn::GetAtt:
+            - SecuritySecretsStack
+            - Outputs.ReaderSecretArn
+
+  RagAsyncStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: NetworkVpcStack
+    Properties:
+      TemplateURL:
+        Fn::Sub: ${TemplateBaseUrl}/stack-rag-async.yaml
+      Parameters:
+        SandboxAccountIdParam:
+          Ref: SandboxAccountIdParam
+        DelegatedAccountIdParam:
+          Ref: DelegatedAccountIdParam
+        EnvironmentTag:
+          Ref: EnvironmentTag
+        OpenSearchEndpoint:
+          Ref: OpenSearchEndpoint
+        OpenSearchIndex:
+          Ref: OpenSearchIndex
+        OllamaUrl:
+          Ref: OllamaUrl
+        RagAlertEmailParam:
+          Ref: RagAlertEmailParam
+        AdminSecretArn:
+          Fn::GetAtt:
+            - SecuritySecretsStack
+            - Outputs.AdminSecretArn
+        ReaderSecretArn:
+          Fn::GetAtt:
+            - SecuritySecretsStack
+            - Outputs.ReaderSecretArn
+        RagProcessorRoleArn:
+          Fn::GetAtt:
+            - SecuritySecretsStack
+            - Outputs.RagProcessorRoleArn
+        RagDlqAlertRoleArn:
+          Fn::GetAtt:
+            - SecuritySecretsStack
+            - Outputs.RagDlqAlertRoleArn
+        VpcId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.VpcId
+        PrivateSubnetAId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.PrivateSubnetAId
+        PrivateSubnetBId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.PrivateSubnetBId
+        RagLambdaSecurityGroupId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.RagLambdaSecurityGroupId
+
+  BucketsComputeStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: RagAsyncStack
+    Properties:
+      TemplateURL:
+        Fn::Sub: ${TemplateBaseUrl}/stack-buckets-compute.yaml
+      Parameters:
+        SandboxAccountIdParam:
+          Ref: SandboxAccountIdParam
+        DelegatedAccountIdParam:
+          Ref: DelegatedAccountIdParam
+        EnvironmentTag:
+          Ref: EnvironmentTag
+        OpenSearchEndpoint:
+          Ref: OpenSearchEndpoint
+        OpenSearchIndex:
+          Ref: OpenSearchIndex
+        OllamaUrl:
+          Ref: OllamaUrl
+        DesiredCount:
+          Ref: DesiredCount
+        MinCapacity:
+          Ref: MinCapacity
+        MaxCapacity:
+          Ref: MaxCapacity
+        TargetCpuUtilization:
+          Ref: TargetCpuUtilization
+        AlbCertificateArn:
+          Ref: AlbCertificateArn
+        RagAlertEmailParam:
+          Ref: RagAlertEmailParam
+        RagBucketKmsKeyArn:
+          Fn::GetAtt:
+            - SecuritySecretsStack
+            - Outputs.RagBucketKmsKeyArn
+        RagProcessorRoleArn:
+          Fn::GetAtt:
+            - SecuritySecretsStack
+            - Outputs.RagProcessorRoleArn
+        CodePipelineRoleArn:
+          Fn::GetAtt:
+            - SecuritySecretsStack
+            - Outputs.CodePipelineRoleArn
+        StreamlitTaskRoleArn:
+          Fn::GetAtt:
+            - SecuritySecretsStack
+            - Outputs.StreamlitTaskRoleArn
+        RagEventsTopicArn:
+          Fn::GetAtt:
+            - RagAsyncStack
+            - Outputs.RagEventsTopicArn
+        VpcId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.VpcId
+        PublicSubnetAId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.PublicSubnetAId
+        PublicSubnetBId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.PublicSubnetBId
+        PrivateSubnetAId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.PrivateSubnetAId
+        PrivateSubnetBId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.PrivateSubnetBId
+        AlbSecurityGroupId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.AlbSecurityGroupId
+        EcsTaskSecurityGroupId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.EcsTaskSecurityGroupId
+        S3GatewayEndpointId:
+          Fn::GetAtt:
+            - NetworkVpcStack
+            - Outputs.S3GatewayEndpointId
+
+  CodeDeployEcsStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: BucketsComputeStack
+    Properties:
+      TemplateURL:
+        Fn::Sub: ${TemplateBaseUrl}/stack-codedeploy-ecs.yaml
+      Parameters:
+        SandboxAccountIdParam:
+          Ref: SandboxAccountIdParam
+        DelegatedAccountIdParam:
+          Ref: DelegatedAccountIdParam
+        EnvironmentTag:
+          Ref: EnvironmentTag
+        EcsClusterName:
+          Fn::GetAtt:
+            - BucketsComputeStack
+            - Outputs.EcsClusterName
+        EcsServiceName:
+          Fn::GetAtt:
+            - BucketsComputeStack
+            - Outputs.EcsServiceName
+        ProdListenerArn:
+          Fn::GetAtt:
+            - BucketsComputeStack
+            - Outputs.AlbStreamlitListenerArn
+        TestListenerArn:
+          Fn::GetAtt:
+            - BucketsComputeStack
+            - Outputs.AlbStreamlitTestListenerArn
+        BlueTargetGroupArn:
+          Fn::GetAtt:
+            - BucketsComputeStack
+            - Outputs.BlueTargetGroupArn
+        GreenTargetGroupArn:
+          Fn::GetAtt:
+            - BucketsComputeStack
+            - Outputs.GreenTargetGroupArn
+        DeploymentFailureTopicArn:
+          Fn::GetAtt:
+            - BucketsComputeStack
+            - Outputs.DeploymentFailureTopicArn
+
+Outputs:
+  RagEventsTopicArn:
+    Value:
+      Fn::GetAtt:
+        - RagAsyncStack
+        - Outputs.RagEventsTopicArn
+  RagProcessingQueueUrl:
+    Value:
+      Fn::GetAtt:
+        - RagAsyncStack
+        - Outputs.RagProcessingQueueUrl
+  RagProcessingDlqUrl:
+    Value:
+      Fn::GetAtt:
+        - RagAsyncStack
+        - Outputs.RagProcessingDlqUrl
+  RagDlqLogGroupName:
+    Value:
+      Fn::GetAtt:
+        - RagAsyncStack
+        - Outputs.RagDlqLogGroupName
+  AlbStreamlitUrl:
+    Value:
+      Fn::GetAtt:
+        - BucketsComputeStack
+        - Outputs.AlbStreamlitUrl
+  AlbStreamlitTestUrl:
+    Value:
+      Fn::GetAtt:
+        - BucketsComputeStack
+        - Outputs.AlbStreamlitTestUrl
+  CodeDeployApplicationName:
+    Value:
+      Fn::GetAtt:
+        - CodeDeployEcsStack
+        - Outputs.CodeDeployApplicationName
+  CodeDeployDeploymentGroupName:
+    Value:
+      Fn::GetAtt:
+        - CodeDeployEcsStack
+        - Outputs.CodeDeployDeploymentGroupName
+  CodeDeployServiceRoleArn:
+    Value:
+      Fn::GetAtt:
+        - CodeDeployEcsStack
+        - Outputs.CodeDeployServiceRoleArn
+  CodeDeployRollbackLogGroupName:
+    Value:
+      Fn::GetAtt:
+        - CodeDeployEcsStack
+        - Outputs.CodeDeployRollbackLogGroupName

@@ -1,0 +1,16 @@
+TECHNICAL SPECIFICATION: AEROCORE X1 INDUSTRIAL DRONE
+
+Overview
+The AeroCore X1 is an autonomous inspection drone designed for wind turbine and powerline monitoring in harsh weather conditions.
+
+Hardware Specifications
+- Dimensions (unfolded): 620 x 620 x 240 mm
+- Total Takeoff Weight: 3.4 kg (including standard dual-battery pack)
+- Maximum Payload Capacity: 1.2 kg
+- Flight Time: Up to 48 minutes (no payload) or 32 minutes (at maximum payload)
+- Operating Temperature Range: -20°C to +50°C
+- Wind Resistance: Level 7 (up to 15 m/s or 54 km/h)
+- Ingress Protection Rating: IP55 (dust protected and resistant to low-pressure water jets)
+
+Sensors and Connectivity
+The X1 features a 4K 60fps radiometric thermal camera paired with a 48-megapixel optical zoom lens (20x hybrid zoom). Communication relies on dual-band encrypted OcuSync Enterprise (2.4 GHz and 5.8 GHz) with a maximum transmission range of 15 km under FCC regulations and 8 km under CE regulations.

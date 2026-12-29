@@ -1,0 +1,27 @@
+# Environnements et caches locaux
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.log
+/py/rag/build/*
+/py/rag/.venv
+/py/rag/lambda-code.zip
+
+# Fichiers temporaires et secrets
+*.tmp
+*.bak
+.env
+*.secret
+*.crt
+*.key
+*.pem
+*.pfx
+
+# Dossier certs conservé vide
+/certs/*
+!/certs/.gitkeep
+
+# Divers / archives locales
+/memo_cmd.txt
+/cloudformation/old
