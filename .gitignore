@@ -1,12 +1,10 @@
 # Environnements et caches locaux
 __pycache__/
-*.py[cod]
-.venv/
-venv/
 *.log
 /py/rag/build/*
 /py/rag/.venv
 /py/rag/lambda-code.zip
+.gitignore
 
 # Fichiers temporaires et secrets
 *.tmp
@@ -24,4 +22,3 @@ venv/
 
 # Divers / archives locales
 /memo_cmd.txt
-/cloudformation/old
