@@ -16,9 +16,7 @@ __pycache__/
 *.pem
 *.pfx
 
-# Dossier certs conservé vide
-/certs/*
-!/certs/.gitkeep
+
 
 # Divers / archives locales
 /memo_cmd.txt
